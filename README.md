@@ -246,6 +246,17 @@ Besides the built-in members, a few extension methods are provided to simplify c
     }
 ```
 
+## Publishing to NuGet
+
+Pushing to the `publish` branch runs `.github/workflows/publish2nuget.yml`.
+The job uses the GitHub `production` environment. Configure its deployment
+branch policy to allow only `publish`. `NuGet/login` exchanges the GitHub OIDC token for a
+short-lived key; the repository does not need a `NUGET_API_KEY` secret.
+
+The [nuget.org Trusted Publishing policy](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing)
+for the `kklldog` account uses repository owner `kklldog`, repository
+`AgileConfig_Client`, workflow file `publish2nuget.yml`, and environment `production`.
+
 ## Contact
 
 Email: minj.zhou@gmail.com

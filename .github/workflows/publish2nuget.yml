@@ -6,13 +6,17 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
     defaults:
       run:
         working-directory: ./AgileConfig.Client
     steps:
-    - uses: actions/checkout@v2
+    - uses: actions/checkout@v4
     - name: Setup .NET
-      uses: actions/setup-dotnet@v1
+      uses: actions/setup-dotnet@v4
       with:
         dotnet-version: 6.0.x
     - name: Restore dependencies
@@ -21,5 +25,12 @@ jobs:
       run: dotnet build -c Release --no-restore
     - name: Package
       run: dotnet pack -c Release -o . AgileConfig.Client.csproj
+    - name: NuGet login
+      id: login
+      uses: NuGet/login@v1
+      with:
+        user: kklldog
     - name: Publish
-      run: dotnet nuget push *.nupkg -k ${{ secrets.NUGET_API_KEY }} -s https://api.nuget.org/v3/index.json
+      env:
+        NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+      run: dotnet nuget push *.nupkg --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json
