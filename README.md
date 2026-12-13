@@ -180,7 +180,7 @@ Add the `serviceRegister` section under `AgileConfig` in `appsettings.json`:
   }
 ```
 
-The `appId`, `secret`, and other standard configuration fields work exactly the same as with the configuration center alone.
+The `appId`, `secret`, and other standard configuration fields work exactly the same as with the configuration center alone. Every service registry HTTP request (register, unregister, heartbeat and service list) is sent with HTTP Basic authentication using `appId` and `secret`, like the configuration read; AgileConfig server 2.0 rejects registry requests without valid credentials.
 
 `serviceRegister` describes the service registration payload. Removing this node disables registration entirely:
 

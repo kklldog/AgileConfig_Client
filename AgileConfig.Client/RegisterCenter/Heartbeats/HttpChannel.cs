@@ -33,7 +33,7 @@ namespace AgileConfig.Client.RegisterCenter.Heartbeats
                 var postUrl = host + (host.EndsWith("/") ? "" : "/") + $"api/registercenter/heartbeat";
                 try
                 {
-                    var resp = await HttpUtil.PostAsync(postUrl, null, data, null, "application/json").ConfigureAwait(false);
+                    var resp = await HttpUtil.PostAsync(postUrl, BasicAuthorization.Headers(_options), data, null, "application/json").ConfigureAwait(false);
 
                     if (resp.StatusCode == System.Net.HttpStatusCode.OK)
                     {

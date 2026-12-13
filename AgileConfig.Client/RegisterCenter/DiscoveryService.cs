@@ -136,7 +136,7 @@ namespace AgileConfig.Client.RegisterCenter
                 var getUrl = host + (host.EndsWith("/") ? "" : "/") + $"api/registercenter/services";
                 try
                 {
-                    var resp = await HttpUtil.GetAsync(getUrl, null, null).ConfigureAwait(false);
+                    var resp = await HttpUtil.GetAsync(getUrl, BasicAuthorization.Headers(_configClient.Options), null).ConfigureAwait(false);
 
                     if (resp.StatusCode == System.Net.HttpStatusCode.OK)
                     {
