@@ -452,9 +452,7 @@ namespace AgileConfig.Client
 
         private string GenerateBasicAuthorization(string appId, string secret)
         {
-            var txt = $"{appId}:{secret}";
-            var data = Encoding.UTF8.GetBytes(txt);
-            return "Basic " + Convert.ToBase64String(data);
+            return BasicAuthorization.Create(appId, secret);
         }
         /// <summary>
         /// Start a background task that sends a heartbeat every 30 seconds.
