@@ -25,7 +25,7 @@ namespace AgileConfig.Client.RegisterCenter.Heartbeats
                 var host = random.Next();
                 try
                 {
-                    var api = await _options.ClientApis.GetAsync(host, _options).ConfigureAwait(false);
+                    var api = _options.ClientApis.Get(host);
                     var resp = await api.HeartbeatAsync(_options, serviceUniqueId).ConfigureAwait(false);
 
                     if (resp.StatusCode == System.Net.HttpStatusCode.OK)

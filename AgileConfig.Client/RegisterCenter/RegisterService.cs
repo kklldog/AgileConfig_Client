@@ -89,7 +89,7 @@ namespace AgileConfig.Client.RegisterCenter
                 var host = random.Next();
                 try
                 {
-                    var api = await _options.ClientApis.GetAsync(host, _options).ConfigureAwait(false);
+                    var api = _options.ClientApis.Get(host);
                     var resp = await api.UnregisterAsync(_options, _uniqueId).ConfigureAwait(false);
                     var content = resp.Content;
                     _logger.LogInformation($"UNREGISTER service info from server:{host} then server response result:{content} status:{resp.StatusCode}");
@@ -136,7 +136,7 @@ namespace AgileConfig.Client.RegisterCenter
                             var host = random.Next();
                             try
                             {
-                                var api = await _options.ClientApis.GetAsync(host, _options).ConfigureAwait(false);
+                                var api = _options.ClientApis.Get(host);
                                 var resp = await api.RegisterAsync(_options, data).ConfigureAwait(false);
                                 var content = resp.Content;
                                 _logger.LogInformation($"REGISTER service info to server:{host} then server response result:{content} status:{resp.StatusCode}");

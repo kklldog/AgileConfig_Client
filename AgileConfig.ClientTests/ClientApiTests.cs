@@ -8,6 +8,8 @@ using System;
 using System.Collections.Generic;
 using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
+using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -19,108 +21,95 @@ namespace AgileConfig.Client.Tests
     public class ClientApiTests
     {
         private const string Root = "http://localhost/base/";
-        private const string ProbeUrl = Root + "api/v2/service-instances";
+        private const string V1ConfigPath = "api/config/app/app%20id?env=";
+        private const string V2ConfigPath = "api/v2/applications/app%20id/environments/DEV/published-configurations";
 
         [DataTestMethod]
-        [DataRow(HttpStatusCode.NotFound, "api/config/app/app%20id?env=", "publish-time-line-id")]
-        [DataRow(HttpStatusCode.OK, "api/v2/applications/app%20id/environments/DEV/published-configurations", "X-Publish-Timeline-Id")]
-        public async Task LoadUsesProbedApiAndReadsTimeline(HttpStatusCode probeStatus, string path, string timelineHeader)
+        [DataRow(true, V2ConfigPath, "X-Publish-Timeline-Id")]
+        [DataRow(false, V1ConfigPath, "publish-time-line-id")]
+        public async Task HandshakeResultSelectsTheApiOfTheConnectedNode(bool selected, string path, string timelineHeader)
+        {
+            using (var server = new WebSocketServer(selected ? ClientApi.SubProtocol : null))
+            {
+                var requests = new List<string>();
+                var options = Options((method, url, headers, body) =>
+                {
+                    requests.Add(url);
+                    return new HttpResult(HttpStatusCode.OK, "[{\"group\":\"group\",\"key\":\"key\",\"value\":\"value\"}]",
+                        new Dictionary<string, string> { { timelineHeader, "timeline-1" } });
+                }, server.Node);
+                var client = new ConfigClient(options);
+                try
+                {
+                    Assert.IsTrue(await client.ConnectAsync());
+
+                    Assert.AreEqual(ClientApi.SubProtocol, server.OfferedProtocols);
+                    Assert.AreEqual(selected ? ClientApi.SubProtocol : "", client.WebSocket.SubProtocol ?? "");
+                    // No probe request: the first HTTP request already uses the negotiated API.
+                    CollectionAssert.AreEqual(new[] { server.Node + "/" + path }, requests);
+                    Assert.AreEqual("value", client["group:key"]);
+                    Assert.AreEqual("timeline-1", client.CurrentPublishTimeLineId);
+                }
+                finally
+                {
+                    try
+                    {
+                        await client.DisconnectAsync();
+                    }
+                    catch (WebSocketException)
+                    {
+                        // The Windows HttpListener server rejects the SDK's empty close status; only teardown is affected.
+                    }
+                }
+            }
+        }
+
+        [TestMethod]
+        public async Task NodeWithoutAHandshakeUsesV1()
         {
             var requests = new List<string>();
             var options = Options((method, url, headers, body) =>
             {
                 requests.Add(url);
-                if (url == ProbeUrl)
-                    return Response(probeStatus);
-                Assert.AreEqual(HttpMethod.Get, method);
-                Assert.AreEqual("app+id", headers["appid"]);
-                Assert.AreEqual(BasicAuthorization.Create("app id", "secret"), headers["Authorization"]);
-                return new HttpResult(HttpStatusCode.OK, "[{\"group\":\"group\",\"key\":\"key\",\"value\":\"value\"}]",
-                    new Dictionary<string, string> { { timelineHeader, "timeline-1" } });
+                return Response(HttpStatusCode.OK, "[]");
             });
-            var client = new ConfigClient(options);
 
-            Assert.IsTrue(await client.Load());
-            Assert.IsTrue(await client.Load());
-            Assert.AreEqual("value", client["group:key"]);
-            Assert.AreEqual("timeline-1", client.CurrentPublishTimeLineId);
-            CollectionAssert.AreEqual(new[] { ProbeUrl, Root + path, Root + path }, requests);
+            Assert.IsTrue(await new ConfigClient(options).Load());
+            CollectionAssert.AreEqual(new[] { Root + V1ConfigPath }, requests);
         }
 
         [TestMethod]
-        public async Task NegotiatesIndependentlyForLegacyAndClientOnlyNodes()
+        public void HandshakeResultIsRecordedPerNodeAndUpdatedOnReconnect()
         {
-            var options = Options((method, url, headers, body) =>
-            {
-                if (url == ProbeUrl) return Response(HttpStatusCode.NotFound);
-                Assert.AreEqual("http://client/api/v2/service-instances", url);
-                Assert.AreEqual(HttpMethod.Get, method);
-                Assert.AreEqual("*", headers["If-None-Match"]);
-                Assert.AreEqual(BasicAuthorization.Create("app id", "secret"), headers["Authorization"]);
-                return Response(HttpStatusCode.NotModified);
-            });
+            var resolver = new ClientApiResolver(null);
 
-            Assert.IsFalse((await options.ClientApis.GetAsync(Root, options)).IsV2);
-            Assert.IsTrue((await options.ClientApis.GetAsync("http://client", options)).IsV2);
-            Assert.IsFalse((await options.ClientApis.GetAsync(Root.TrimEnd('/'), options)).IsV2);
+            resolver.Record("http://a:5000/", ClientApi.SubProtocol);
+            resolver.Record("http://b:5000", null);
+
+            Assert.IsTrue(resolver.Get("http://a:5000").IsV2);
+            Assert.IsTrue(resolver.Get("http://a:5000/").IsV2);
+            Assert.IsFalse(resolver.Get("http://b:5000").IsV2);
+            Assert.IsFalse(resolver.Get("http://c:5000").IsV2);
+
+            resolver.Record("http://a:5000", "");
+            Assert.IsFalse(resolver.Get("http://a:5000").IsV2);
+            resolver.Record("http://a:5000", "agileconfig.v3");
+            Assert.IsFalse(resolver.Get("http://a:5000").IsV2);
         }
 
         [TestMethod]
-        public async Task ConfigSnapshotRemainsReadableWhenRegistryIsUnavailable()
+        public async Task MissingConfigurationOnV2NodeDoesNotRetryV1()
         {
             var requests = new List<string>();
             var options = Options((method, url, headers, body) =>
             {
                 requests.Add(url);
-                return url.EndsWith("published-configurations")
-                    ? Response(HttpStatusCode.OK, "[{\"key\":\"k\",\"value\":\"snapshot\"}]")
-                    : Response(HttpStatusCode.ServiceUnavailable);
+                return Response(HttpStatusCode.NotFound);
             });
-            options.ENV = "staging";
-            var client = new ConfigClient(options);
+            options.ClientApis.Record(Root, ClientApi.SubProtocol);
 
-            Assert.IsTrue(await client.Load());
-            Assert.AreEqual("snapshot", client["k"]);
-            CollectionAssert.AreEqual(new[]
-            {
-                ProbeUrl, Root + "api/v2/applications/app%20id/environments/STAGING/published-configurations"
-            }, requests);
-        }
-
-        [TestMethod]
-        public async Task MissingConfigurationOnKnownV2NodeDoesNotRetryV1()
-        {
-            var requests = new List<string>();
-            var options = Options((method, url, headers, body) =>
-            {
-                requests.Add(url);
-                return Response(url == ProbeUrl ? HttpStatusCode.NotModified : HttpStatusCode.NotFound);
-            });
-            var client = new ConfigClient(options);
-
-            Assert.IsFalse(await client.Load());
-            CollectionAssert.AreEqual(new[]
-            {
-                ProbeUrl, Root + "api/v2/applications/app%20id/environments/DEV/published-configurations"
-            }, requests);
-        }
-
-        [DataTestMethod]
-        [DataRow(HttpStatusCode.Forbidden)]
-        [DataRow(HttpStatusCode.MethodNotAllowed)]
-        [DataRow(HttpStatusCode.ServiceUnavailable)]
-        public async Task Non404ErrorsUseV2WithoutCaching(HttpStatusCode status)
-        {
-            var probeStatus = status;
-            var options = Options((method, url, headers, body) =>
-            {
-                Assert.AreEqual(ProbeUrl, url);
-                return Response(probeStatus);
-            });
-
-            Assert.IsTrue((await options.ClientApis.GetAsync(Root, options)).IsV2);
-            probeStatus = HttpStatusCode.NotFound;
-            Assert.IsFalse((await options.ClientApis.GetAsync(Root, options)).IsV2);
+            Assert.IsFalse(await new ConfigClient(options).Load());
+            CollectionAssert.AreEqual(new[] { Root + V2ConfigPath }, requests);
         }
 
         [DataTestMethod]
@@ -135,8 +124,6 @@ namespace AgileConfig.Client.Tests
             {
                 requests.Add(method + " " + url);
                 Assert.AreEqual(BasicAuthorization.Create("app id", "secret"), headers["Authorization"]);
-                if (method == HttpMethod.Get && url == ProbeUrl && headers.ContainsKey("If-None-Match"))
-                    return Response(v2 ? HttpStatusCode.NotModified : HttpStatusCode.NotFound);
                 if (method == HttpMethod.Post && url == collection)
                 {
                     var service = JsonSerializer.Deserialize<ServiceRegisterInfo>(Encoding.UTF8.GetString(body));
@@ -156,6 +143,7 @@ namespace AgileConfig.Client.Tests
                     ? "{\"id\":\"inst\",\"servicesVersion\":\"rev\"}"
                     : "{\"module\":\"r\",\"action\":\"ping\",\"data\":\"rev\"}");
             });
+            options.ClientApis.Record(Root, v2 ? ClientApi.SubProtocol : null);
             options.RegisterInfo = new ServiceRegisterInfo { ServiceId = "svc", ServiceName = "service" };
             var service = new RegisterService(new ConfigClient(options), NullLoggerFactory.Instance);
             ActionMessage message = null;
@@ -166,8 +154,7 @@ namespace AgileConfig.Client.Tests
                 await service.RegisterAsync();
                 Assert.IsTrue(SpinWait.SpinUntil(() => service.Registered, TimeSpan.FromSeconds(3)));
                 Assert.AreEqual("inst", service.UniqueId);
-                var api = await options.ClientApis.GetAsync(Root, options);
-                await api.GetServicesAsync(options);
+                await options.ClientApis.Get(Root).GetServicesAsync(options);
                 await new HttpChannel(options, NullLogger.Instance).SendAsync(service.UniqueId);
                 Assert.AreEqual("r", message?.Module);
                 Assert.AreEqual("ping", message.Action);
@@ -182,17 +169,18 @@ namespace AgileConfig.Client.Tests
             Assert.IsFalse(service.Registered);
             CollectionAssert.AreEqual(new[]
             {
-                "GET " + ProbeUrl, "POST " + collection,
+                "POST " + collection,
                 "GET " + collection + (v2 ? "" : "/services"),
                 (v2 ? "PUT " + collection + "/inst" : "POST " + collection) + "/heartbeat",
                 "DELETE " + collection + "/inst"
             }, requests);
         }
 
-        private static ConfigClientOptions Options(Func<HttpMethod, string, Dictionary<string, string>, byte[], HttpResult> send) =>
+        private static ConfigClientOptions Options(
+            Func<HttpMethod, string, Dictionary<string, string>, byte[], HttpResult> send, string nodes = Root) =>
             new ConfigClientOptions
             {
-                AppId = "app id", Secret = "secret", Nodes = Root, CacheEnabled = false,
+                AppId = "app id", Secret = "secret", Nodes = nodes, CacheEnabled = false,
                 Logger = NullLogger.Instance, ClientApis = new ClientApiResolver(new Transport(send))
             };
 
@@ -208,6 +196,54 @@ namespace AgileConfig.Client.Tests
             public Task<HttpResult> SendAsync(HttpMethod method, string url, Dictionary<string, string> headers, byte[] body,
                 int? timeout, string contentType, CancellationToken cancellationToken) =>
                 Task.FromResult(_send(method, url, headers, body));
+        }
+
+        /// <summary>
+        /// A real WebSocket endpoint that selects the given subprotocol, or none, like the server does.
+        /// </summary>
+        private sealed class WebSocketServer : IDisposable
+        {
+            private readonly HttpListener _listener = new HttpListener();
+
+            public WebSocketServer(string selectedSubProtocol)
+            {
+                var tcp = new TcpListener(IPAddress.Loopback, 0);
+                tcp.Start();
+                var port = ((IPEndPoint)tcp.LocalEndpoint).Port;
+                tcp.Stop();
+
+                Node = $"http://127.0.0.1:{port}";
+                _listener.Prefixes.Add(Node + "/");
+                _listener.Start();
+                Task.Run(async () =>
+                {
+                    try
+                    {
+                        var context = await _listener.GetContextAsync();
+                        OfferedProtocols = context.Request.Headers["Sec-WebSocket-Protocol"];
+                        var socket = (await context.AcceptWebSocketAsync(selectedSubProtocol)).WebSocket;
+                        var buffer = new byte[256];
+                        while (socket.State == WebSocketState.Open)
+                        {
+                            var received = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), CancellationToken.None);
+                            if (received.MessageType == WebSocketMessageType.Close)
+                            {
+                                await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "", CancellationToken.None);
+                            }
+                        }
+                    }
+                    catch (Exception)
+                    {
+                        // The listener is stopped when the test ends.
+                    }
+                });
+            }
+
+            public string Node { get; }
+
+            public string OfferedProtocols { get; private set; }
+
+            public void Dispose() => _listener.Close();
         }
     }
 }

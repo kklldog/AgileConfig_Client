@@ -15,9 +15,11 @@ WebSocket 不直接传送配置内容。客户端首次启动、收到刷新通�
 
 ### HTTP 版本选择
 
-SDK 不读取服务端版本号，而是按节点（含基路径）用应用凭据请求 `GET /api/v2/service-instances`。请求带 `If-None-Match: *`，以免下载服务列表。**只有该探测返回 `404` 才使用 v1**。`200`、`304` 和 `404` 的选择结果缓存 5 分钟；其他 HTTP 状态仍尝试 v2，但不缓存。连接失败或超时不触发降级。
+SDK 在 `/ws` 握手时提出子协议 `agileconfig.v2`（`Sec-WebSocket-Protocol: agileconfig.v2`）。服务端支持 v2 HTTP 接口时，会在握手响应中选中该子协议；老服务端则忽略它，握手照常成功但不回选。连接成功后，SDK 读取 `ClientWebSocket.SubProtocol`：等于 `agileconfig.v2` 时，该节点的配置读取、注册、注销、HTTP 心跳和服务发现使用 v2；否则使用 v1。该信号表示节点支持的 HTTP API，不是服务端发行版本号，也不需要探测请求或额外的消息帧。
 
-业务接口返回 `404`（如实例不存在）不会切换协议或重发写操作。部分 1.x 服务端已有 v2 路由，但只允许管理员访问；若探测返回 `403`，SDK 同样不会回退。
+- 结果**按节点**（含基路径）保存在内存中，每次握手成功（包括自动重连）都会刷新，不落盘。
+- 尚未与某节点完成握手时，对该节点使用 v1；所有服务端版本都保留 v1，这样 WebSocket 不可用也不会阻止首次拉取配置。
+- 业务请求返回 `404` 等错误不会切换协议，也不会用另一套接口重发写操作。
 
 | 配置读取 | 请求 | 版本响应头 |
 | --- | --- | --- |
@@ -107,8 +109,10 @@ appid: {URI-encoded appid}
 env: {ENV}
 Authorization: Basic {base64(appid:secret)}
 client-v: {client-version}
+Sec-WebSocket-Protocol: agileconfig.v2
 ```
 
+`Sec-WebSocket-Protocol` 是可选的：服务端只在其中包含完整且区分大小写的 `agileconfig.v2` 时选中该子协议，否则不回选，连接仍然成功（见上文“HTTP 版本选择”）。
 使用 `wss://` 时必须验证服务器 TLS 证书。不要为方便调试而在生产客户端中关闭证书验证。
 
 ### 客户端发送的文本消息

@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Net;
 using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
@@ -9,38 +8,39 @@ using System.Threading.Tasks;
 
 namespace AgileConfig.Client.Utils
 {
+    /// <summary>
+    /// Remembers, per server node, whether the node selected the v2 subprotocol in the /ws handshake.
+    /// A node that has not completed a handshake yet is served with the 1.x endpoints, which every version keeps.
+    /// </summary>
     internal sealed class ClientApiResolver
     {
         private readonly IHttpTransport _transport;
-        private readonly ConcurrentDictionary<string, (ClientApi Api, DateTime Until)> _nodes =
-            new ConcurrentDictionary<string, (ClientApi, DateTime)>();
+        private readonly ConcurrentDictionary<string, bool> _v2Nodes =
+            new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
 
         public ClientApiResolver(IHttpTransport transport)
         {
             _transport = transport;
         }
 
-        public async Task<ClientApi> GetAsync(string node, ConfigClientOptions options, int? timeout = null)
+        public void Record(string node, string selectedSubProtocol)
         {
-            var root = node.TrimEnd('/') + "/";
-            if (_nodes.TryGetValue(root, out var cached) && cached.Until > DateTime.UtcNow)
-                return cached.Api;
-
-            var headers = BasicAuthorization.Headers(options);
-            headers.Add("If-None-Match", "*");
-            var probe = await _transport.SendAsync(HttpMethod.Get, root + ClientApi.V2Instances, headers, null,
-                timeout, null, CancellationToken.None).ConfigureAwait(false);
-            var api = new ClientApi(root, probe.StatusCode != HttpStatusCode.NotFound, _transport);
-            if (probe.StatusCode == HttpStatusCode.OK || probe.StatusCode == HttpStatusCode.NotModified ||
-                probe.StatusCode == HttpStatusCode.NotFound)
-                _nodes[root] = (api, DateTime.UtcNow.AddMinutes(5));
-            return api;
+            _v2Nodes[Root(node)] = selectedSubProtocol == ClientApi.SubProtocol;
         }
+
+        public ClientApi Get(string node)
+        {
+            var root = Root(node);
+            return new ClientApi(root, _v2Nodes.TryGetValue(root, out var v2) && v2, _transport);
+        }
+
+        private static string Root(string node) => node.TrimEnd('/') + "/";
     }
 
     internal sealed class ClientApi
     {
-        internal const string V2Instances = "api/v2/service-instances";
+        internal const string SubProtocol = "agileconfig.v2";
+        private const string V2Instances = "api/v2/service-instances";
         private readonly string _root;
         private readonly IHttpTransport _transport;
 

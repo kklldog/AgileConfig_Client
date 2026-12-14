@@ -326,6 +326,8 @@ namespace AgileConfig.Client
             client.Options.SetRequestHeader("env", Env);
             client.Options.SetRequestHeader("Authorization", GenerateBasicAuthorization(AppId, Secret));
             client.Options.SetRequestHeader("client-v", AssemblyUtil.GetVer());
+            // Offer the v2 HTTP API; a server that supports it selects this subprotocol during the handshake.
+            client.Options.AddSubProtocol(ClientApi.SubProtocol);
 
             var randomServer = new RandomServers(ServerNodes);
             int failCount = 0;
@@ -339,7 +341,8 @@ namespace AgileConfig.Client
                     await client.ConnectAsync(new Uri(wsUrl), CancellationToken.None).ConfigureAwait(false);
                     if (client.State == WebSocketState.Open)
                     {
-                        Logger?.LogTrace("client connect server {0} successful .", wsUrl);
+                        _options.ClientApis.Record(server, client.SubProtocol);
+                        Logger?.LogTrace("client connect server {0} successful , subprotocol: '{1}' .", wsUrl, client.SubProtocol);
                     }
                     break;
                 }
@@ -644,7 +647,7 @@ namespace AgileConfig.Client
                 try
                 {
                     var timeout = (HttpTimeout <= 0 ? 30 : HttpTimeout) * 1000;
-                    var api = await _options.ClientApis.GetAsync(server, _options, timeout).ConfigureAwait(false);
+                    var api = _options.ClientApis.Get(server);
                     var response = await api.GetConfigsAsync(_options, timeout).ConfigureAwait(false);
                     if (response.StatusCode == System.Net.HttpStatusCode.OK)
                     {
