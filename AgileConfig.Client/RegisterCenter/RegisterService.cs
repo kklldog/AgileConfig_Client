@@ -98,7 +98,10 @@ namespace AgileConfig.Client.RegisterCenter
                         ? resp.StatusCode == HttpStatusCode.NoContent || resp.StatusCode == HttpStatusCode.NotFound
                         : resp.StatusCode == HttpStatusCode.OK)
                     {
-                        _uniqueId = api.IsV2 ? "" : JsonSerializer.Deserialize<RegisterResult>(content, MsJsonSerializerOption.Default).uniqueId;
+                        if (!api.IsV2)
+                        {
+                            _uniqueId = JsonSerializer.Deserialize<RegisterResult>(content, MsJsonSerializerOption.Default).uniqueId;
+                        }
                         Registered = false;
 
                         _logger.LogInformation($"UNREGISTER service info to server {host} success , uniqueId:{_uniqueId} serviceId:{_options.RegisterInfo.ServiceId} serviceName:{_options.RegisterInfo.ServiceName}");

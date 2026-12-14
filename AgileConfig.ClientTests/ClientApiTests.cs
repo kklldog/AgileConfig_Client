@@ -21,6 +21,9 @@ namespace AgileConfig.Client.Tests
     public class ClientApiTests
     {
         private const string Root = "http://localhost/base/";
+        // The subprotocol token the AgileConfig server selects (docs/api-v2.md, "Adapting the client SDK"). Spelled out
+        // here so that changing the SDK constant does not silently drift from the server.
+        private const string ServerSubProtocol = "agileconfig.v2";
         private const string V1ConfigPath = "api/config/app/app%20id?env=";
         private const string V2ConfigPath = "api/v2/applications/app%20id/environments/DEV/published-configurations";
 
@@ -29,7 +32,7 @@ namespace AgileConfig.Client.Tests
         [DataRow(false, V1ConfigPath, "publish-time-line-id")]
         public async Task HandshakeResultSelectsTheApiOfTheConnectedNode(bool selected, string path, string timelineHeader)
         {
-            using (var server = new WebSocketServer(selected ? ClientApi.SubProtocol : null))
+            using (var server = new WebSocketServer(selected ? ServerSubProtocol : null))
             {
                 var requests = new List<string>();
                 var options = Options((method, url, headers, body) =>
@@ -43,8 +46,8 @@ namespace AgileConfig.Client.Tests
                 {
                     Assert.IsTrue(await client.ConnectAsync());
 
-                    Assert.AreEqual(ClientApi.SubProtocol, server.OfferedProtocols);
-                    Assert.AreEqual(selected ? ClientApi.SubProtocol : "", client.WebSocket.SubProtocol ?? "");
+                    Assert.AreEqual(ServerSubProtocol, server.OfferedProtocols);
+                    Assert.AreEqual(selected ? ServerSubProtocol : "", client.WebSocket.SubProtocol ?? "");
                     // No probe request: the first HTTP request already uses the negotiated API.
                     CollectionAssert.AreEqual(new[] { server.Node + "/" + path }, requests);
                     Assert.AreEqual("value", client["group:key"]);
@@ -65,7 +68,7 @@ namespace AgileConfig.Client.Tests
         }
 
         [TestMethod]
-        public async Task NodeWithoutAHandshakeUsesV1()
+        public async Task WithoutAHandshakeUsesV1()
         {
             var requests = new List<string>();
             var options = Options((method, url, headers, body) =>
@@ -79,21 +82,22 @@ namespace AgileConfig.Client.Tests
         }
 
         [TestMethod]
-        public void HandshakeResultIsRecordedPerNodeAndUpdatedOnReconnect()
+        public void HandshakeResultAppliesToEveryNodeAndIsUpdatedOnReconnect()
         {
             var resolver = new ClientApiResolver(null);
-
-            resolver.Record("http://a:5000/", ClientApi.SubProtocol);
-            resolver.Record("http://b:5000", null);
-
-            Assert.IsTrue(resolver.Get("http://a:5000").IsV2);
-            Assert.IsTrue(resolver.Get("http://a:5000/").IsV2);
-            Assert.IsFalse(resolver.Get("http://b:5000").IsV2);
-            Assert.IsFalse(resolver.Get("http://c:5000").IsV2);
-
-            resolver.Record("http://a:5000", "");
             Assert.IsFalse(resolver.Get("http://a:5000").IsV2);
-            resolver.Record("http://a:5000", "agileconfig.v3");
+
+            resolver.Record(ServerSubProtocol);
+            Assert.IsTrue(resolver.Get("http://a:5000").IsV2);
+            Assert.IsTrue(resolver.Get("http://b:5000/").IsV2);
+
+            resolver.Record(null);
+            Assert.IsFalse(resolver.Get("http://a:5000").IsV2);
+            resolver.Record(ServerSubProtocol);
+            resolver.Record("");
+            Assert.IsFalse(resolver.Get("http://b:5000").IsV2);
+            resolver.Record(ServerSubProtocol);
+            resolver.Record("agileconfig.v3");
             Assert.IsFalse(resolver.Get("http://a:5000").IsV2);
         }
 
@@ -106,7 +110,7 @@ namespace AgileConfig.Client.Tests
                 requests.Add(url);
                 return Response(HttpStatusCode.NotFound);
             });
-            options.ClientApis.Record(Root, ClientApi.SubProtocol);
+            options.ClientApis.Record(ServerSubProtocol);
 
             Assert.IsFalse(await new ConfigClient(options).Load());
             CollectionAssert.AreEqual(new[] { Root + V2ConfigPath }, requests);
@@ -143,7 +147,7 @@ namespace AgileConfig.Client.Tests
                     ? "{\"id\":\"inst\",\"servicesVersion\":\"rev\"}"
                     : "{\"module\":\"r\",\"action\":\"ping\",\"data\":\"rev\"}");
             });
-            options.ClientApis.Record(Root, v2 ? ClientApi.SubProtocol : null);
+            options.ClientApis.Record(v2 ? ServerSubProtocol : null);
             options.RegisterInfo = new ServiceRegisterInfo { ServiceId = "svc", ServiceName = "service" };
             var service = new RegisterService(new ConfigClient(options), NullLoggerFactory.Instance);
             ActionMessage message = null;
@@ -167,6 +171,7 @@ namespace AgileConfig.Client.Tests
             }
 
             Assert.IsFalse(service.Registered);
+            Assert.AreEqual("inst", service.UniqueId);
             CollectionAssert.AreEqual(new[]
             {
                 "POST " + collection,

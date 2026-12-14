@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Net.Http;
 using System.Text.Json;
@@ -9,32 +8,26 @@ using System.Threading.Tasks;
 namespace AgileConfig.Client.Utils
 {
     /// <summary>
-    /// Remembers, per server node, whether the node selected the v2 subprotocol in the /ws handshake.
-    /// A node that has not completed a handshake yet is served with the 1.x endpoints, which every version keeps.
+    /// Remembers whether the server selected the v2 subprotocol in the latest /ws handshake. The nodes of one deployment
+    /// run the same version, so the result applies to every node. Until a handshake has completed, the 1.x endpoints are
+    /// used, which every server version keeps.
     /// </summary>
     internal sealed class ClientApiResolver
     {
         private readonly IHttpTransport _transport;
-        private readonly ConcurrentDictionary<string, bool> _v2Nodes =
-            new ConcurrentDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        private volatile bool _v2;
 
         public ClientApiResolver(IHttpTransport transport)
         {
             _transport = transport;
         }
 
-        public void Record(string node, string selectedSubProtocol)
+        public void Record(string selectedSubProtocol)
         {
-            _v2Nodes[Root(node)] = selectedSubProtocol == ClientApi.SubProtocol;
+            _v2 = selectedSubProtocol == ClientApi.SubProtocol;
         }
 
-        public ClientApi Get(string node)
-        {
-            var root = Root(node);
-            return new ClientApi(root, _v2Nodes.TryGetValue(root, out var v2) && v2, _transport);
-        }
-
-        private static string Root(string node) => node.TrimEnd('/') + "/";
+        public ClientApi Get(string node) => new ClientApi(node.TrimEnd('/') + "/", _v2, _transport);
     }
 
     internal sealed class ClientApi

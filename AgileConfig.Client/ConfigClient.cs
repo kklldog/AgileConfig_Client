@@ -341,7 +341,7 @@ namespace AgileConfig.Client
                     await client.ConnectAsync(new Uri(wsUrl), CancellationToken.None).ConfigureAwait(false);
                     if (client.State == WebSocketState.Open)
                     {
-                        _options.ClientApis.Record(server, client.SubProtocol);
+                        _options.ClientApis.Record(client.SubProtocol);
                         Logger?.LogTrace("client connect server {0} successful , subprotocol: '{1}' .", wsUrl, client.SubProtocol);
                     }
                     break;
