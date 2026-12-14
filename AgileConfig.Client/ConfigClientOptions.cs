@@ -1,4 +1,5 @@
 ﻿using AgileConfig.Client.RegisterCenter;
+using AgileConfig.Client.Utils;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using System;
@@ -10,6 +11,8 @@ namespace AgileConfig.Client
 {
     public class ConfigClientOptions
     {
+        internal ClientApiResolver ClientApis { get; set; } = new ClientApiResolver(HttpClientTransport.Shared);
+
         public string AppId { get; set; }
 
         public string Secret { get; set; }

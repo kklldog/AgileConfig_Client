@@ -326,6 +326,8 @@ namespace AgileConfig.Client
             client.Options.SetRequestHeader("env", Env);
             client.Options.SetRequestHeader("Authorization", GenerateBasicAuthorization(AppId, Secret));
             client.Options.SetRequestHeader("client-v", AssemblyUtil.GetVer());
+            // Offer the v2 HTTP API; a server that supports it selects this subprotocol during the handshake.
+            client.Options.AddSubProtocol(ClientApi.SubProtocol);
 
             var randomServer = new RandomServers(ServerNodes);
             int failCount = 0;
@@ -339,7 +341,8 @@ namespace AgileConfig.Client
                     await client.ConnectAsync(new Uri(wsUrl), CancellationToken.None).ConfigureAwait(false);
                     if (client.State == WebSocketState.Open)
                     {
-                        Logger?.LogTrace("client connect server {0} successful .", wsUrl);
+                        _options.ClientApis.Record(client.SubProtocol);
+                        Logger?.LogTrace("client connect server {0} successful , subprotocol: '{1}' .", wsUrl, client.SubProtocol);
                     }
                     break;
                 }
@@ -643,18 +646,12 @@ namespace AgileConfig.Client
                 var server = randomServer.Next();
                 try
                 {
-                    var appId = HttpUtility.UrlEncode(AppId);
-                    var headers = new Dictionary<string, string>()
-                    {
-                       {"appid", appId },
-                       {"Authorization", GenerateBasicAuthorization(AppId, Secret) }
-                    };
-                    var apiUrl = server + (server.EndsWith("/") ? "" : "/") + $"api/config/app/{appId}?env={Env}";
                     var timeout = (HttpTimeout <= 0 ? 30 : HttpTimeout) * 1000;
-                    var response = await HttpUtil.GetAsync(apiUrl, headers, timeout).ConfigureAwait(false);
+                    var api = _options.ClientApis.Get(server);
+                    var response = await api.GetConfigsAsync(_options, timeout).ConfigureAwait(false);
                     if (response.StatusCode == System.Net.HttpStatusCode.OK)
                     {
-                        CurrentPublishTimeLineId = response.GetHeader(Const.HeaderKeyPublishTimeLineId);
+                        CurrentPublishTimeLineId = response.GetHeader(api.IsV2 ? "X-Publish-Timeline-Id" : Const.HeaderKeyPublishTimeLineId);
 
                         var respContent = response.Content;
                         LastLoadedTimeFromServer = DateTime.Now;
@@ -663,13 +660,13 @@ namespace AgileConfig.Client
                         _isLoadFromLocal = false;
                         await SendLoadedNoticeToServer();
 
-                        Logger?.LogTrace("client load all the configs success by API: {api}, publishTimeLineId: {publishTimeLineId} , try count: {count}.", apiUrl, CurrentPublishTimeLineId, failCount);
+                        Logger?.LogTrace("client loaded configs from {server}, publishTimeLineId: {publishTimeLineId}, try count: {count}.", server, CurrentPublishTimeLineId, failCount);
                         return true;
                     }
                     else
                     {
                         //load remote configs err .
-                        throw new Exception($"client try to load all the configs but failed , url {apiUrl}.");
+                        throw new Exception($"Config request to {server} returned HTTP {(int)response.StatusCode}.");
                     }
                 }
                 catch (Exception ex)

@@ -1,8 +1,7 @@
 ﻿using AgileConfig.Client.Utils;
+using AgileConfig.Protocol;
 using Microsoft.Extensions.Logging;
 using System;
-using System.Collections.Generic;
-using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
 
@@ -21,37 +20,48 @@ namespace AgileConfig.Client.RegisterCenter.Heartbeats
         public async Task SendAsync(string serviceUniqueId)
         {
             var random = new RandomServers(_options.Nodes);
-            var param = new
-            {
-                uniqueId = serviceUniqueId
-            };
-            var json = JsonSerializer.Serialize(param);
-            var data = Encoding.UTF8.GetBytes(json);
             while (!random.IsComplete)
             {   // Try removing one random node at a time.
                 var host = random.Next();
-                var postUrl = host + (host.EndsWith("/") ? "" : "/") + $"api/registercenter/heartbeat";
                 try
                 {
-                    var resp = await HttpUtil.PostAsync(postUrl, BasicAuthorization.Headers(_options), data, null, "application/json").ConfigureAwait(false);
+                    var api = _options.ClientApis.Get(host);
+                    var resp = await api.HeartbeatAsync(_options, serviceUniqueId).ConfigureAwait(false);
 
                     if (resp.StatusCode == System.Net.HttpStatusCode.OK)
                     {
-                        _logger.LogTrace($"HttpChannel send a heartbeat to {postUrl} success .");
+                        _logger.LogTrace($"HttpChannel sent a heartbeat to {host}.");
 
                         var content = resp.Content;
-                        MessageCenter.Receive(content); // Forward the server response.
+                        if (api.IsV2)
+                        {
+                            var heartbeat = JsonSerializer.Deserialize<HeartbeatResult>(content, MsJsonSerializerOption.Default);
+                            if (heartbeat?.ServicesVersion == null)
+                                throw new FormatException("Heartbeat response did not contain servicesVersion.");
+                            content = JsonSerializer.Serialize(new ActionMessage
+                            {
+                                Module = ActionModule.RegisterCenter,
+                                Action = ActionConst.Ping,
+                                Data = heartbeat.ServicesVersion
+                            });
+                        }
+                        MessageCenter.Receive(content);
                     }
                     else
                     {
-                        _logger.LogTrace($"HttpChannel send a heartbeat to {postUrl} fail , status code {resp.StatusCode} .");
+                        _logger.LogTrace($"HttpChannel heartbeat to {host} failed, status code {resp.StatusCode}.");
                     }
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogError(ex, $"HttpChannel send a heartbeat to {postUrl} error .");
+                    _logger.LogError(ex, $"HttpChannel heartbeat to {host} failed.");
                 }
             }
+        }
+
+        private sealed class HeartbeatResult
+        {
+            public string ServicesVersion { get; set; }
         }
     }
 }

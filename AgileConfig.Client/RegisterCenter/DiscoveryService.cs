@@ -133,10 +133,10 @@ namespace AgileConfig.Client.RegisterCenter
             while (!random.IsComplete)
             {   // Try removing one random node at a time.
                 var host = random.Next();
-                var getUrl = host + (host.EndsWith("/") ? "" : "/") + $"api/registercenter/services";
                 try
                 {
-                    var resp = await HttpUtil.GetAsync(getUrl, BasicAuthorization.Headers(_configClient.Options), null).ConfigureAwait(false);
+                    var api = _options.ClientApis.Get(host);
+                    var resp = await api.GetServicesAsync(_options).ConfigureAwait(false);
 
                     if (resp.StatusCode == System.Net.HttpStatusCode.OK)
                     {
@@ -150,7 +150,7 @@ namespace AgileConfig.Client.RegisterCenter
                                 this._services = result;
                                 this.DataVersion = GenerateMD5(result);
                                 WriteServiceInfosToLocal(content);
-                                _logger.LogTrace($"DiscoveryService refresh all services success by API {getUrl} , status code {resp.StatusCode} .");
+                                _logger.LogTrace($"DiscoveryService refreshed services from {host}, status code {resp.StatusCode}.");
                                 ReLoaded?.Invoke();
                             }
                         }
@@ -160,7 +160,7 @@ namespace AgileConfig.Client.RegisterCenter
                     else
                     {
                         failCount++;
-                        _logger.LogTrace($"DiscoveryService refresh all services fail , url {getUrl} , status code {resp.StatusCode} .");
+                        _logger.LogTrace($"DiscoveryService failed to refresh services from {host}, status code {resp.StatusCode}.");
                     }
                 }
                 catch (Exception ex)
