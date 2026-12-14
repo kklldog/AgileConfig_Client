@@ -20,94 +20,21 @@ namespace AgileConfig.Client.Utils
             _transport = transport;
         }
 
-        public async Task<ClientApi> GetAsync(string node, ConfigClientOptions options, int? timeout = null,
-            bool configRead = false)
+        public async Task<ClientApi> GetAsync(string node, ConfigClientOptions options, int? timeout = null)
         {
             var root = node.TrimEnd('/') + "/";
             if (_nodes.TryGetValue(root, out var cached) && cached.Until > DateTime.UtcNow)
                 return cached.Api;
 
-            var info = await _transport.SendAsync(HttpMethod.Get, root + "home/sys", null, null, timeout, null,
-                CancellationToken.None).ConfigureAwait(false);
-            Version version = null;
-            if (info.StatusCode == HttpStatusCode.OK)
-            {
-                // A reverse proxy can serve its login page for an unavailable admin route.
-                if (info.GetHeader("Content-Type")?.StartsWith("text/html", StringComparison.OrdinalIgnoreCase) != true)
-                {
-                    var sys = JsonSerializer.Deserialize<ServerInfo>(info.Content, MsJsonSerializerOption.Default);
-                    Version.TryParse(sys?.AppVer, out version);
-                }
-            }
-            else if (info.StatusCode != HttpStatusCode.NotFound && info.StatusCode != HttpStatusCode.Forbidden &&
-                     info.StatusCode != HttpStatusCode.MethodNotAllowed && info.StatusCode != HttpStatusCode.Unauthorized &&
-                     info.StatusCode != HttpStatusCode.ServiceUnavailable)
-            {
-                throw new HttpRequestException($"Server version request at {root} returned HTTP {(int)info.StatusCode}.");
-            }
-
-            var v2 = version?.Major >= 2;
-            if (version == null)
-            {
-                var detected = await ProbeRegistryAsync(root, options, timeout).ConfigureAwait(false);
-                if (!detected.HasValue)
-                {
-                    // A service node may have a configuration snapshot before its registry replica is ready.
-                    // Allow the read without guessing a protocol for writes or caching an outage.
-                    if (configRead) return new ClientApi(root, true, _transport);
-                    throw new HttpRequestException($"Client API probe at {root} returned HTTP 503.");
-                }
-                v2 = detected.Value;
-            }
-
-            var api = new ClientApi(root, v2, _transport);
-            _nodes[root] = (api, DateTime.UtcNow.AddMinutes(5));
-            return api;
-        }
-
-        private async Task<bool?> ProbeRegistryAsync(string root, ConfigClientOptions options, int? timeout)
-        {
-            // Dedicated client ports do not expose home/sys. Probe a collection, never a write or an instance.
             var headers = BasicAuthorization.Headers(options);
             headers.Add("If-None-Match", "*");
             var probe = await _transport.SendAsync(HttpMethod.Get, root + ClientApi.V2Instances, headers, null,
                 timeout, null, CancellationToken.None).ConfigureAwait(false);
-            switch (probe.StatusCode)
-            {
-                case HttpStatusCode.NotModified: return true;
-                case HttpStatusCode.OK:
-                    ValidateServiceList(probe);
-                    return !string.IsNullOrEmpty(probe.GetHeader("ETag"));
-                case HttpStatusCode.NotFound:
-                case HttpStatusCode.MethodNotAllowed: return false;
-                case HttpStatusCode.ServiceUnavailable: return null;
-                case HttpStatusCode.Forbidden:
-                    // Some 1.x releases expose an admin-only v2 list. Confirm the legacy client API accepts
-                    // these credentials before selecting it; a forbidden business request is never replayed.
-                    var legacy = await _transport.SendAsync(HttpMethod.Get, root + "api/registercenter/services",
-                        BasicAuthorization.Headers(options), null, timeout, null, CancellationToken.None).ConfigureAwait(false);
-                    if (legacy.StatusCode == HttpStatusCode.OK)
-                    {
-                        ValidateServiceList(legacy);
-                        return false;
-                    }
-                    break;
-            }
-            throw new HttpRequestException($"Client API probe at {root} returned HTTP {(int)probe.StatusCode}.");
-        }
-
-        private static void ValidateServiceList(HttpResult result)
-        {
-            using (var list = JsonDocument.Parse(result.Content))
-            {
-                if (list.RootElement.ValueKind != JsonValueKind.Array)
-                    throw new FormatException("Expected a service list when probing the client API.");
-            }
-        }
-
-        private sealed class ServerInfo
-        {
-            public string AppVer { get; set; }
+            var api = new ClientApi(root, probe.StatusCode != HttpStatusCode.NotFound, _transport);
+            if (probe.StatusCode == HttpStatusCode.OK || probe.StatusCode == HttpStatusCode.NotModified ||
+                probe.StatusCode == HttpStatusCode.NotFound)
+                _nodes[root] = (api, DateTime.UtcNow.AddMinutes(5));
+            return api;
         }
     }
 

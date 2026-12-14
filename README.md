@@ -23,7 +23,7 @@ Install-Package AgileConfig.Client
 
 Using an ASP.NET Core MVC project as an example, configure the AgileConfig connection info in `appsettings.json`.
 
-The SDK selects the HTTP API per node: configuration reads, service discovery, registration, unregistration and HTTP heartbeats use Client/v2 on version 2 servers and the original API on 1.x servers. Both versions use `/ws` for push notifications. If the server has separate admin and client ports, point `nodes` at the **client port**.
+The SDK probes `GET /api/v2/service-instances` on each node. Only a `404` from this probe switches configuration reads, service discovery, registration, unregistration and HTTP heartbeats to v1. A `404` for an individual configuration or service instance does not switch protocols. Both versions use `/ws` for push notifications. If the server has separate admin and client ports, point `nodes` at the **client port**.
 
 ```
 {

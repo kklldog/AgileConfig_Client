@@ -19,18 +19,19 @@ namespace AgileConfig.Client.Tests
     public class ClientApiTests
     {
         private const string Root = "http://localhost/base/";
+        private const string ProbeUrl = Root + "api/v2/service-instances";
 
         [DataTestMethod]
-        [DataRow("1.13.4.0", "api/config/app/app%20id?env=", "publish-time-line-id")]
-        [DataRow("2.0.0.0", "api/v2/applications/app%20id/environments/DEV/published-configurations", "X-Publish-Timeline-Id")]
-        public async Task LoadUsesNodeVersionAndReadsTimeline(string version, string path, string timelineHeader)
+        [DataRow(HttpStatusCode.NotFound, "api/config/app/app%20id?env=", "publish-time-line-id")]
+        [DataRow(HttpStatusCode.OK, "api/v2/applications/app%20id/environments/DEV/published-configurations", "X-Publish-Timeline-Id")]
+        public async Task LoadUsesProbedApiAndReadsTimeline(HttpStatusCode probeStatus, string path, string timelineHeader)
         {
             var requests = new List<string>();
             var options = Options((method, url, headers, body) =>
             {
                 requests.Add(url);
-                if (url == Root + "home/sys")
-                    return VersionInfo(version);
+                if (url == ProbeUrl)
+                    return Response(probeStatus);
                 Assert.AreEqual(HttpMethod.Get, method);
                 Assert.AreEqual("app+id", headers["appid"]);
                 Assert.AreEqual(BasicAuthorization.Create("app id", "secret"), headers["Authorization"]);
@@ -43,7 +44,7 @@ namespace AgileConfig.Client.Tests
             Assert.IsTrue(await client.Load());
             Assert.AreEqual("value", client["group:key"]);
             Assert.AreEqual("timeline-1", client.CurrentPublishTimeLineId);
-            CollectionAssert.AreEqual(new[] { Root + "home/sys", Root + path, Root + path }, requests);
+            CollectionAssert.AreEqual(new[] { ProbeUrl, Root + path, Root + path }, requests);
         }
 
         [TestMethod]
@@ -51,8 +52,7 @@ namespace AgileConfig.Client.Tests
         {
             var options = Options((method, url, headers, body) =>
             {
-                if (url == Root + "home/sys") return VersionInfo("1.13.4.0");
-                if (url == "http://client/home/sys") return Response(HttpStatusCode.NotFound);
+                if (url == ProbeUrl) return Response(HttpStatusCode.NotFound);
                 Assert.AreEqual("http://client/api/v2/service-instances", url);
                 Assert.AreEqual(HttpMethod.Get, method);
                 Assert.AreEqual("*", headers["If-None-Match"]);
@@ -65,27 +65,8 @@ namespace AgileConfig.Client.Tests
             Assert.IsFalse((await options.ClientApis.GetAsync(Root.TrimEnd('/'), options)).IsV2);
         }
 
-        [DataTestMethod]
-        [DataRow(HttpStatusCode.NotFound)]
-        [DataRow(HttpStatusCode.Forbidden)]
-        public async Task DetectsLegacyNodesWithNoVisibleVersionEndpoint(HttpStatusCode v2Status)
-        {
-            var requests = new List<string>();
-            var options = Options((method, url, headers, body) =>
-            {
-                requests.Add(url);
-                if (url == Root + "home/sys") return Response(HttpStatusCode.NotFound);
-                if (url == Root + "api/v2/service-instances") return Response(v2Status);
-                Assert.AreEqual(Root + "api/registercenter/services", url);
-                return Response(HttpStatusCode.OK, "[]");
-            });
-
-            Assert.IsFalse((await options.ClientApis.GetAsync(Root, options)).IsV2);
-            Assert.AreEqual(v2Status == HttpStatusCode.Forbidden ? 3 : 2, requests.Count);
-        }
-
         [TestMethod]
-        public async Task ConfigSnapshotRemainsReadableWhenVersionAndRegistryAreUnavailable()
+        public async Task ConfigSnapshotRemainsReadableWhenRegistryIsUnavailable()
         {
             var requests = new List<string>();
             var options = Options((method, url, headers, body) =>
@@ -100,8 +81,10 @@ namespace AgileConfig.Client.Tests
 
             Assert.IsTrue(await client.Load());
             Assert.AreEqual("snapshot", client["k"]);
-            Assert.AreEqual(Root + "api/v2/applications/app%20id/environments/STAGING/published-configurations", requests[2]);
-            await Assert.ThrowsExceptionAsync<HttpRequestException>(() => options.ClientApis.GetAsync(Root, options));
+            CollectionAssert.AreEqual(new[]
+            {
+                ProbeUrl, Root + "api/v2/applications/app%20id/environments/STAGING/published-configurations"
+            }, requests);
         }
 
         [TestMethod]
@@ -111,29 +94,33 @@ namespace AgileConfig.Client.Tests
             var options = Options((method, url, headers, body) =>
             {
                 requests.Add(url);
-                return url == Root + "home/sys" ? VersionInfo("2.0.0.0") : Response(HttpStatusCode.NotFound);
+                return Response(url == ProbeUrl ? HttpStatusCode.NotModified : HttpStatusCode.NotFound);
             });
             var client = new ConfigClient(options);
 
             Assert.IsFalse(await client.Load());
             CollectionAssert.AreEqual(new[]
             {
-                Root + "home/sys", Root + "api/v2/applications/app%20id/environments/DEV/published-configurations"
+                ProbeUrl, Root + "api/v2/applications/app%20id/environments/DEV/published-configurations"
             }, requests);
         }
 
         [DataTestMethod]
         [DataRow(HttpStatusCode.Forbidden)]
+        [DataRow(HttpStatusCode.MethodNotAllowed)]
         [DataRow(HttpStatusCode.ServiceUnavailable)]
-        public async Task ProbeErrorsDoNotSelectOrCacheLegacyApi(HttpStatusCode status)
+        public async Task Non404ErrorsUseV2WithoutCaching(HttpStatusCode status)
         {
             var probeStatus = status;
             var options = Options((method, url, headers, body) =>
-                Response(url.EndsWith("home/sys") ? HttpStatusCode.NotFound : probeStatus));
+            {
+                Assert.AreEqual(ProbeUrl, url);
+                return Response(probeStatus);
+            });
 
-            await Assert.ThrowsExceptionAsync<HttpRequestException>(() => options.ClientApis.GetAsync(Root, options));
-            probeStatus = HttpStatusCode.NotModified;
             Assert.IsTrue((await options.ClientApis.GetAsync(Root, options)).IsV2);
+            probeStatus = HttpStatusCode.NotFound;
+            Assert.IsFalse((await options.ClientApis.GetAsync(Root, options)).IsV2);
         }
 
         [DataTestMethod]
@@ -147,8 +134,9 @@ namespace AgileConfig.Client.Tests
             var options = Options((method, url, headers, body) =>
             {
                 requests.Add(method + " " + url);
-                if (url == Root + "home/sys") return VersionInfo(v2 ? "2.0.0.0" : "1.13.4.0");
                 Assert.AreEqual(BasicAuthorization.Create("app id", "secret"), headers["Authorization"]);
+                if (method == HttpMethod.Get && url == ProbeUrl && headers.ContainsKey("If-None-Match"))
+                    return Response(v2 ? HttpStatusCode.NotModified : HttpStatusCode.NotFound);
                 if (method == HttpMethod.Post && url == collection)
                 {
                     var service = JsonSerializer.Deserialize<ServiceRegisterInfo>(Encoding.UTF8.GetString(body));
@@ -194,7 +182,7 @@ namespace AgileConfig.Client.Tests
             Assert.IsFalse(service.Registered);
             CollectionAssert.AreEqual(new[]
             {
-                "GET " + Root + "home/sys", "POST " + collection,
+                "GET " + ProbeUrl, "POST " + collection,
                 "GET " + collection + (v2 ? "" : "/services"),
                 (v2 ? "PUT " + collection + "/inst" : "POST " + collection) + "/heartbeat",
                 "DELETE " + collection + "/inst"
@@ -208,7 +196,6 @@ namespace AgileConfig.Client.Tests
                 Logger = NullLogger.Instance, ClientApis = new ClientApiResolver(new Transport(send))
             };
 
-        private static HttpResult VersionInfo(string version) => Response(HttpStatusCode.OK, "{\"appVer\":\"" + version + "\"}");
         private static HttpResult Response(HttpStatusCode status, string content = "") =>
             new HttpResult(status, content, new Dictionary<string, string>());
 

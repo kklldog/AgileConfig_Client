@@ -644,7 +644,7 @@ namespace AgileConfig.Client
                 try
                 {
                     var timeout = (HttpTimeout <= 0 ? 30 : HttpTimeout) * 1000;
-                    var api = await _options.ClientApis.GetAsync(server, _options, timeout, configRead: true).ConfigureAwait(false);
+                    var api = await _options.ClientApis.GetAsync(server, _options, timeout).ConfigureAwait(false);
                     var response = await api.GetConfigsAsync(_options, timeout).ConfigureAwait(false);
                     if (response.StatusCode == System.Net.HttpStatusCode.OK)
                     {
