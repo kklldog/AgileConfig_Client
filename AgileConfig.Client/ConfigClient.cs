@@ -643,18 +643,12 @@ namespace AgileConfig.Client
                 var server = randomServer.Next();
                 try
                 {
-                    var appId = HttpUtility.UrlEncode(AppId);
-                    var headers = new Dictionary<string, string>()
-                    {
-                       {"appid", appId },
-                       {"Authorization", GenerateBasicAuthorization(AppId, Secret) }
-                    };
-                    var apiUrl = server + (server.EndsWith("/") ? "" : "/") + $"api/config/app/{appId}?env={Env}";
                     var timeout = (HttpTimeout <= 0 ? 30 : HttpTimeout) * 1000;
-                    var response = await HttpUtil.GetAsync(apiUrl, headers, timeout).ConfigureAwait(false);
+                    var api = await _options.ClientApis.GetAsync(server, _options, timeout, configRead: true).ConfigureAwait(false);
+                    var response = await api.GetConfigsAsync(_options, timeout).ConfigureAwait(false);
                     if (response.StatusCode == System.Net.HttpStatusCode.OK)
                     {
-                        CurrentPublishTimeLineId = response.GetHeader(Const.HeaderKeyPublishTimeLineId);
+                        CurrentPublishTimeLineId = response.GetHeader(api.IsV2 ? "X-Publish-Timeline-Id" : Const.HeaderKeyPublishTimeLineId);
 
                         var respContent = response.Content;
                         LastLoadedTimeFromServer = DateTime.Now;
@@ -663,13 +657,13 @@ namespace AgileConfig.Client
                         _isLoadFromLocal = false;
                         await SendLoadedNoticeToServer();
 
-                        Logger?.LogTrace("client load all the configs success by API: {api}, publishTimeLineId: {publishTimeLineId} , try count: {count}.", apiUrl, CurrentPublishTimeLineId, failCount);
+                        Logger?.LogTrace("client loaded configs from {server}, publishTimeLineId: {publishTimeLineId}, try count: {count}.", server, CurrentPublishTimeLineId, failCount);
                         return true;
                     }
                     else
                     {
                         //load remote configs err .
-                        throw new Exception($"client try to load all the configs but failed , url {apiUrl}.");
+                        throw new Exception($"Config request to {server} returned HTTP {(int)response.StatusCode}.");
                     }
                 }
                 catch (Exception ex)

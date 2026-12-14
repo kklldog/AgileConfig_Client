@@ -23,6 +23,8 @@ Install-Package AgileConfig.Client
 
 Using an ASP.NET Core MVC project as an example, configure the AgileConfig connection info in `appsettings.json`.
 
+The SDK selects the HTTP API per node: configuration reads, service discovery, registration, unregistration and HTTP heartbeats use Client/v2 on version 2 servers and the original API on 1.x servers. Both versions use `/ws` for push notifications. If the server has separate admin and client ports, point `nodes` at the **client port**.
+
 ```
 {
   "Logging": {
@@ -59,7 +61,7 @@ Using an ASP.NET Core MVC project as an example, configure the AgileConfig conne
 |nodes|string|Server node endpoints|Yes|Separate multiple nodes with commas (`,`)|
 |name|string|Custom client name|No|Helps identify the client in the AgileConfig admin console|
 |tag|string|Custom client tag|No|Helps group or search for the client in the admin console|
-|env|string|Target environment|No|Determines which environment configuration the client pulls. If omitted, the server returns the first environment by default|
+|env|string|Target environment|No|If omitted, v2 requests `DEV`; v1 lets the server select its first environment|
 |cache|string|Client cache configuration|No|Allows additional settings for persisting configs locally|
 |cache:enabled|bool|Cache the last pulled configuration locally|No|Defaults to `true`|
 |cache:directory|string|Directory where cached configuration files are stored|No|If omitted, cache files are stored in the application root|

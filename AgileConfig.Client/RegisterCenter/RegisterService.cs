@@ -1,7 +1,8 @@
 ﻿using AgileConfig.Client.RegisterCenter.Heartbeats;
 using AgileConfig.Client.Utils;
 using Microsoft.Extensions.Logging;
-using System.Text;
+using System;
+using System.Net;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -82,27 +83,23 @@ namespace AgileConfig.Client.RegisterCenter
                 return;
             }
 
-            var json = JsonSerializer.Serialize(new
-            {
-                serviceId = _options.RegisterInfo.ServiceId,
-                serviceName = _options.RegisterInfo.ServiceName
-            });
-            var data = Encoding.UTF8.GetBytes(json);
             var random = new RandomServers(_options.Nodes);
             while (!random.IsComplete)
             {   // Attempt removal on each node in random order.
                 var host = random.Next();
-                var postUrl = host + (host.EndsWith("/") ? "" : "/") + $"api/registercenter/{_uniqueId}";
                 try
                 {
-                    var resp = await HttpUtil.DeleteAsync(postUrl, BasicAuthorization.Headers(_options), data, null, "application/json").ConfigureAwait(false);
+                    var api = await _options.ClientApis.GetAsync(host, _options).ConfigureAwait(false);
+                    var resp = await api.UnregisterAsync(_options, _uniqueId).ConfigureAwait(false);
                     var content = resp.Content;
                     _logger.LogInformation($"UNREGISTER service info from server:{host} then server response result:{content} status:{resp.StatusCode}");
 
-                    if (resp.StatusCode == System.Net.HttpStatusCode.OK)
+                    if (api.IsV2
+                        ? resp.StatusCode == HttpStatusCode.NoContent || resp.StatusCode == HttpStatusCode.NotFound
+                        : resp.StatusCode == HttpStatusCode.OK)
                     {
+                        _uniqueId = api.IsV2 ? "" : JsonSerializer.Deserialize<RegisterResult>(content, MsJsonSerializerOption.Default).uniqueId;
                         Registered = false;
-                        _uniqueId = JsonSerializer.Deserialize<RegisterResult>(content, MsJsonSerializerOption.Default).uniqueId;
 
                         _logger.LogInformation($"UNREGISTER service info to server {host} success , uniqueId:{_uniqueId} serviceId:{_options.RegisterInfo.ServiceId} serviceName:{_options.RegisterInfo.ServiceName}");
                         return;
@@ -110,7 +107,7 @@ namespace AgileConfig.Client.RegisterCenter
                 }
                 catch (System.Exception ex)
                 {
-                    _logger?.LogError(ex, $"try to UNREGISTER service info failed . uniqueId:{_uniqueId} url:{postUrl} , serviceId:{_options.RegisterInfo.ServiceId} serviceName:{_options.RegisterInfo.ServiceName}");
+                    _logger?.LogError(ex, $"try to UNREGISTER service info failed . uniqueId:{_uniqueId} server:{host} , serviceId:{_options.RegisterInfo.ServiceId} serviceName:{_options.RegisterInfo.ServiceName}");
                 }
             }
 
@@ -127,8 +124,7 @@ namespace AgileConfig.Client.RegisterCenter
 
             Task.Factory.StartNew(async () =>
             {
-                var json = JsonSerializer.Serialize(_options.RegisterInfo);
-                var data = Encoding.UTF8.GetBytes(json);
+                var data = JsonSerializer.SerializeToUtf8Bytes(_options.RegisterInfo);
 
                 while (!token.IsCancellationRequested)
                 {
@@ -138,17 +134,21 @@ namespace AgileConfig.Client.RegisterCenter
                         while (!random.IsComplete)
                         {   // Attempt registration on each node in random order.
                             var host = random.Next();
-                            var postUrl = host + (host.EndsWith("/") ? "" : "/") + $"api/registercenter";
                             try
                             {
-                                var resp = await HttpUtil.PostAsync(postUrl, BasicAuthorization.Headers(_options), data, null, "application/json").ConfigureAwait(false);
+                                var api = await _options.ClientApis.GetAsync(host, _options).ConfigureAwait(false);
+                                var resp = await api.RegisterAsync(_options, data).ConfigureAwait(false);
                                 var content = resp.Content;
                                 _logger.LogInformation($"REGISTER service info to server:{host} then server response result:{content} status:{resp.StatusCode}");
 
-                                if (resp.StatusCode == System.Net.HttpStatusCode.OK)
+                                if (resp.StatusCode == HttpStatusCode.OK || (api.IsV2 && resp.StatusCode == HttpStatusCode.Created))
                                 {
+                                    var result = JsonSerializer.Deserialize<RegisterResult>(content, MsJsonSerializerOption.Default);
+                                    var id = api.IsV2 ? result?.id : result?.uniqueId;
+                                    if (string.IsNullOrEmpty(id))
+                                        throw new FormatException("Registration response did not contain an instance ID.");
+                                    _uniqueId = id;
                                     Registered = true;
-                                    _uniqueId = JsonSerializer.Deserialize<RegisterResult>(content, MsJsonSerializerOption.Default).uniqueId;
 
                                     _logger.LogInformation($"REGISTER service info to server {host} success , uniqueId:{_uniqueId} serviceId:{_options.RegisterInfo.ServiceId} serviceName:{_options.RegisterInfo.ServiceName}");
                                     break;
@@ -156,7 +156,7 @@ namespace AgileConfig.Client.RegisterCenter
                             }
                             catch (System.Exception ex)
                             {
-                                _logger?.LogError(ex, $"try to REGISTER service info failed . uniqueId:{_uniqueId} url:{postUrl} , serviceId:{_options.RegisterInfo.ServiceId} serviceName:{_options.RegisterInfo.ServiceName}");
+                                _logger?.LogError(ex, $"try to REGISTER service info failed . uniqueId:{_uniqueId} server:{host} , serviceId:{_options.RegisterInfo.ServiceId} serviceName:{_options.RegisterInfo.ServiceName}");
                             }
                         }
                     }
@@ -173,6 +173,7 @@ namespace AgileConfig.Client.RegisterCenter
 
         class RegisterResult
         {
+            public string id { get; set; }
             public string uniqueId { get; set; }
         }
     }

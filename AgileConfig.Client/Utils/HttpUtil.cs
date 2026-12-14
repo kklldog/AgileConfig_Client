@@ -145,43 +145,4 @@ namespace AgileConfig.Client.Utils
             };
         }
     }
-
-    internal static class HttpUtil
-    {
-        public static Task<HttpResult> GetAsync(string url, Dictionary<string, string> headers, int? timeout)
-        {
-            return HttpClientTransport.Shared.SendAsync(
-                HttpMethod.Get,
-                url,
-                headers,
-                null,
-                timeout,
-                null,
-                CancellationToken.None);
-        }
-
-        public static Task<HttpResult> PostAsync(string url, Dictionary<string, string> headers, byte[] body, int? timeout, string contentType)
-        {
-            return HttpClientTransport.Shared.SendAsync(
-                HttpMethod.Post,
-                url,
-                headers,
-                body,
-                timeout,
-                contentType,
-                CancellationToken.None);
-        }
-
-        public static Task<HttpResult> DeleteAsync(string url, Dictionary<string, string> headers, byte[] body, int? timeout, string contentType)
-        {
-            return HttpClientTransport.Shared.SendAsync(
-                HttpMethod.Delete,
-                url,
-                headers,
-                body,
-                timeout,
-                contentType,
-                CancellationToken.None);
-        }
-    }
 }

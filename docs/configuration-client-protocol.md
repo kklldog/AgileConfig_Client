@@ -13,21 +13,34 @@
 
 WebSocket 不直接传送配置内容。客户端首次启动、收到刷新通知、发现版本不一致以及 WebSocket 重连成功后，均应通过 HTTP 重新获取完整配置。
 
+### HTTP 版本选择
+
+SDK 按节点（含基路径）选择版本，无需配置开关。匿名请求 `GET /home/sys`，从响应 JSON 的 `appVer` 读取主版本号：小于 2 使用 v1，否则使用 v2。确定的结果缓存 5 分钟。
+
+服务节点或独立的客户端端口可能不提供 `/home/sys`。此时 SDK 携带应用凭据和 `If-None-Match: *`，用 `GET /api/v2/service-instances` 探测。v2 支持条件读取；旧节点可能没有这个路由，也可能只允许管理员读取。后一种情况下，需用相同应用凭据成功读取 v1 服务列表，才会选择 v1。探测返回 `503` 时不缓存版本：配置读取仍可尝试 v2 快照，注册等操作则尝试其他节点。业务请求失败不会触发跨版本重发写操作。
+
+| 配置读取 | 请求 | 版本响应头 |
+| --- | --- | --- |
+| v1 | `GET /api/config/app/{appid}?env={env}` | `publish-time-line-id` |
+| v2 | `GET /api/v2/applications/{appid}/environments/{env}/published-configurations` | `X-Publish-Timeline-Id` |
+
+v2 的 `env` 是必填路径段，未配置时 SDK 使用 `DEV`；v1 保留空查询参数，由服务端选择第一个环境。两种响应都是配置数组，均按 `group`、`key`、`value` 读取。以下时序和 HTTP 示例以 v2 为例，WebSocket 协议两版通用。
+
 ```mermaid
 sequenceDiagram
     participant C as Client
     participant S as AgileConfig Server
     C->>S: WebSocket Upgrade: /ws
     S-->>C: 101 Switching Protocols
-    C->>S: HTTP GET /api/config/app/{appid}?env={env}
-    S-->>C: 配置数组 + publish-time-line-id
+    C->>S: HTTP GET /api/v2/applications/{appid}/environments/{env}/published-configurations
+    S-->>C: 配置数组 + X-Publish-Timeline-Id
     C->>S: WebSocket text: loaded
     loop 每 30 秒
         C->>S: WebSocket text: ping
     end
     S-->>C: {Module:"c", Action:"ping"|"reload", Data:"..."}
-    C->>S: HTTP GET /api/config/app/{appid}?env={env}
-    S-->>C: 最新配置数组 + publish-time-line-id
+    C->>S: HTTP GET /api/v2/applications/{appid}/environments/{env}/published-configurations
+    S-->>C: 最新配置数组 + X-Publish-Timeline-Id
     C->>S: WebSocket text: loaded
 ```
 
@@ -40,7 +53,7 @@ sequenceDiagram
 | `appid` | 是 | 应用 ID，与服务端控制台中的应用 ID 一致 |
 | `secret` | 是 | 应用密钥，用于 Basic 认证 |
 | `nodes` | 是 | 服务端 HTTP 基地址列表，以逗号分隔，例如 `https://config-1.example.com,https://config-2.example.com` |
-| `env` | 否 | 目标环境。官方 .NET 客户端会转为大写；为空时由服务端决定默认环境 |
+| `env` | 否 | 目标环境。官方 .NET 客户端会转为大写；为空时 v2 使用 `DEV`，v1 由服务端决定 |
 | `name` | 否 | 客户端名称，仅用于服务端展示 |
 | `tag` | 否 | 客户端标签，仅用于服务端展示 |
 | `client-v` | 否 | 客户端实现版本。建议填写语义化版本，如 `1.0.0` |
@@ -149,7 +162,7 @@ client-v: {client-version}
 
 ### 本地版本计算
 
-HTTP 成功响应若包含 `publish-time-line-id`，将它作为本地版本，并与 WebSocket `ping` 的 `Data` 直接比较。
+HTTP 成功响应若包含对应版本的时间线响应头，将它作为本地版本，并与 WebSocket `ping` 的 `Data` 直接比较。
 
 若响应未携带该响应头，本地版本为：
 
@@ -161,7 +174,7 @@ MD5_ASCII_UPPERCASE_HEX(
 )
 ```
 
-其中键和值分别独立排序，排序为字符串序数排序。`flattened key` 的生成方式见下一节。为了兼容旧服务端，建议实现此算法；仅支持新服务端的客户端可只使用 `publish-time-line-id`。
+其中键和值分别独立排序，排序为字符串序数排序。`flattened key` 的生成方式见下一节。
 
 ### 重连
 
@@ -179,7 +192,7 @@ MD5_ASCII_UPPERCASE_HEX(
 ### 请求
 
 ```http
-GET /api/config/app/{appid}?env={env} HTTP/1.1
+GET /api/v2/applications/{appid}/environments/{env}/published-configurations HTTP/1.1
 Host: config.example.com
 Authorization: Basic {base64(UTF-8("{appid}:{secret}"))}
 appid: {URI-encoded appid}
@@ -192,7 +205,7 @@ Accept: application/json
 curl --fail-with-body \
   -H 'Authorization: Basic ZGVtbzpzM2NyM3Q=' \
   -H 'appid: demo' \
-  'https://config.example.com/api/config/app/demo?env=DEV'
+  'https://config.example.com/api/v2/applications/demo/environments/DEV/published-configurations'
 ```
 
 官方 .NET 客户端的 HTTP 超时默认是 100 秒；当其设置值小于等于 0 时，实际使用 30 秒。跨语言客户端建议使用明确的连接与响应超时，并为每个节点重试一次。
@@ -204,7 +217,7 @@ curl --fail-with-body \
 ```http
 HTTP/1.1 200 OK
 Content-Type: application/json
-publish-time-line-id: 202608230001
+X-Publish-Timeline-Id: 202608230001
 ```
 
 ```json
@@ -237,7 +250,7 @@ group 非空: group + ":" + key
 
 因此，上例可按 `database:connectionString` 和 `requestTimeoutSeconds` 读取。
 
-`publish-time-line-id` 是可选响应头，名称应按大小写不敏感方式读取。保存其值以响应后续的 WebSocket 版本检查。
+时间线响应头是可选的，名称应按大小写不敏感方式读取。保存其值以响应后续的 WebSocket 版本检查。
 
 ### 失败处理与本地缓存
 
@@ -251,7 +264,7 @@ group 非空: group + ":" + key
 - 在 HTTP 成功加载后发送 WebSocket 文本 `loaded`。
 - 每 30 秒发送 WebSocket 文本 `ping`。
 - 收到 `reload` 或版本不一致的 `ping` 时执行 HTTP 全量刷新。
-- HTTP 响应带有 `publish-time-line-id` 时优先将其作为版本。
+- HTTP 响应带有对应协议的时间线响应头时优先将其作为版本。
 - 支持多节点故障切换、断线重连和 UTF-8 WebSocket 文本帧。
 - 将 `appid`、`secret`、响应正文及 Authorization 头视为敏感信息，不要写入普通日志。
 
